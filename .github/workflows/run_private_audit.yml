@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: '実行タスク (v93_all / v93_p1 / v93_p2 / v93_p3 / auto_scan)'
+        description: '実行タスク (v94_all / v94_p1..p4 / v93_all / v93_p1..p3 / auto_scan)'
         required: true
-        default: 'v93_all'
+        default: 'v94_all'
       min_year:
-        description: '検証開始年 (v93用・デフォルト 2019)'
+        description: '検証開始年 (v93/v94用・デフォルト 2019)'
         required: false
         default: '2019'
       limit:
@@ -24,7 +24,7 @@ jobs:
       - name: Check task (auto_scan)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v93_all' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v94_all' }}
         run: |
           if [ "$TASK_IN" = "auto_scan" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
@@ -83,6 +83,147 @@ jobs:
             exit 1
           fi
 
+  run_v94_parts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - name: Check task (v94 Part 1-4)
+        id: check
+        env:
+          TASK_IN: ${{ github.event.inputs.task || 'v94_all' }}
+          PART_NUM: ${{ matrix.part }}
+        run: |
+          if [ "$TASK_IN" = "v94_all" ] || [ "$TASK_IN" = "v94_p${PART_NUM}" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout private repository
+        if: steps.check.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: atm-iii/atmiii-screening
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          fetch-depth: 0
+
+      - name: Setup Python
+        if: steps.check.outputs.should_run == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        if: steps.check.outputs.should_run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run v9.4 Audit Part ${{ matrix.part }}
+        if: steps.check.outputs.should_run == 'true'
+        env:
+          MIN_YEAR: ${{ github.event.inputs.min_year || '2019' }}
+          LIMIT_IN: ${{ github.event.inputs.limit }}
+        run: |
+          LIMIT_OPT=""
+          if [ -n "$LIMIT_IN" ]; then
+            LIMIT_OPT="--limit $LIMIT_IN"
+          fi
+          python v94_memo_master_audit.py --part ${{ matrix.part }} --min-year "$MIN_YEAR" --batch-size 100 $LIMIT_OPT
+
+      - name: Commit and Push v9.4 Part ${{ matrix.part }} JSON to private repo
+        if: steps.check.outputs.should_run == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/v94_memo_audit_part${{ matrix.part }}.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Update v9.4 memo master audit (Part ${{ matrix.part }})"
+          PUSH_OK=false
+          for i in 1 2 3 4 5; do
+            if git pull --rebase --autostash origin main && git push origin main; then
+              PUSH_OK=true
+              break
+            fi
+            sleep $((i * 5))
+          done
+          if [ "$PUSH_OK" != "true" ]; then
+            echo "ERROR: Failed to push v9.4 Part ${{ matrix.part }} after 5 attempts"
+            exit 1
+          fi
+
+  package_v94_zip:
+    needs: [run_v94_parts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check task (v94 ZIP)
+        id: check
+        env:
+          TASK_IN: ${{ github.event.inputs.task || 'v94_all' }}
+        run: |
+          if [ "$TASK_IN" = "v94_all" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout private repository
+        if: steps.check.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: atm-iii/atmiii-screening
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          fetch-depth: 0
+
+      - name: Package v9.4 ZIP
+        if: steps.check.outputs.should_run == 'true'
+        run: |
+          python3 - << 'EOF'
+          import os, zipfile
+          files = [f"data/v94_memo_audit_part{i}.json" for i in (1, 2, 3, 4)]
+          existing = [f for f in files if os.path.exists(f)]
+          if existing:
+              out_z = "data/v94_memo_audit_all_parts.zip"
+              with zipfile.ZipFile(out_z, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for f in existing:
+                      zf.write(f, arcname=os.path.basename(f))
+              print(f"Created {out_z} ({os.path.getsize(out_z)/1024:.1f} KB)")
+          EOF
+
+      - name: Commit and Push v9.4 ZIP to private repo
+        if: steps.check.outputs.should_run == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/v94_memo_audit_all_parts.zip
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Update v9.4 memo master audit ZIP"
+          PUSH_OK=false
+          for i in 1 2 3 4 5; do
+            if git pull --rebase --autostash origin main && git push origin main; then
+              PUSH_OK=true
+              break
+            fi
+            sleep $((i * 5))
+          done
+          if [ "$PUSH_OK" != "true" ]; then
+            echo "ERROR: Failed to push v9.4 ZIP after 5 attempts"
+            exit 1
+          fi
+
   run_v93_p1_p2:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -94,7 +235,7 @@ jobs:
       - name: Check task (v93 Part 1/2)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v93_all' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v94_all' }}
           PART_NUM: ${{ matrix.part }}
         run: |
           if [ "$TASK_IN" = "v93_all" ] || [ "$TASK_IN" = "v93_p${PART_NUM}" ]; then
@@ -168,7 +309,7 @@ jobs:
       - name: Check task (v93 Part 3)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v93_all' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v94_all' }}
         run: |
           if [ "$TASK_IN" = "v93_all" ] || [ "$TASK_IN" = "v93_p3" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
@@ -212,7 +353,7 @@ jobs:
       - name: Package v9.3 ZIP
         if: steps.check.outputs.should_run == 'true'
         run: |
-          python - << 'EOF'
+          python3 - << 'EOF'
           import os, zipfile
           files = [f"data/v93_top_ominous_part{i}.json" for i in (1, 2, 3)]
           existing = [f for f in files if os.path.exists(f)]
