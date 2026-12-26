@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: '実行タスク (v95_all / v95_p1..p3 / v94_all / v94_p1..p4 / v93_all / auto_scan)'
+        description: '実行タスク (v96_real_exit / v95_all / v95_p1..p3 / v94_all / auto_scan)'
         required: true
-        default: 'v95_all'
+        default: 'v96_real_exit'
       min_year:
-        description: '検証開始年 (v93〜v95用・デフォルト 2019)'
+        description: '検証開始年 (v93〜v96用・デフォルト 2019)'
         required: false
         default: '2019'
       limit:
@@ -24,7 +24,7 @@ jobs:
       - name: Check task (auto_scan)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v95_all' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v96_real_exit' }}
         run: |
           if [ "$TASK_IN" = "auto_scan" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
@@ -83,6 +83,78 @@ jobs:
             exit 1
           fi
 
+  run_v96_real_exit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check task (v96_real_exit)
+        id: check
+        env:
+          TASK_IN: ${{ github.event.inputs.task || 'v96_real_exit' }}
+        run: |
+          if [ "$TASK_IN" = "v96_real_exit" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout private repository
+        if: steps.check.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: atm-iii/atmiii-screening
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          fetch-depth: 0
+
+      - name: Setup Python
+        if: steps.check.outputs.should_run == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        if: steps.check.outputs.should_run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run v9.6 Real RCI-20 Exit Audit (7/20 vs 9/26)
+        if: steps.check.outputs.should_run == 'true'
+        env:
+          MIN_YEAR: ${{ github.event.inputs.min_year || '2019' }}
+          LIMIT_IN: ${{ github.event.inputs.limit }}
+        run: |
+          LIMIT_OPT=""
+          if [ -n "$LIMIT_IN" ]; then
+            LIMIT_OPT="--limit $LIMIT_IN"
+          fi
+          python v96_rci20_real_exit_audit.py --min-year "$MIN_YEAR" --batch-size 100 $LIMIT_OPT
+
+      - name: Commit and Push v9.6 JSON to private repo
+        if: steps.check.outputs.should_run == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/v96_rci20_real_exit_audit.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Update v9.6 RCI-20 real exit audit (7/20 vs 9/26)"
+          PUSH_OK=false
+          for i in 1 2 3 4 5; do
+            if git pull --rebase --autostash origin main && git push origin main; then
+              PUSH_OK=true
+              break
+            fi
+            sleep $((i * 5))
+          done
+          if [ "$PUSH_OK" != "true" ]; then
+            echo "ERROR: Failed to push v9.6 JSON after 5 attempts"
+            exit 1
+          fi
+
   run_v95_parts:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -94,7 +166,7 @@ jobs:
       - name: Check task (v95 Part 1-3)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v95_all' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v96_real_exit' }}
           PART_NUM: ${{ matrix.part }}
         run: |
           if [ "$TASK_IN" = "v95_all" ] || [ "$TASK_IN" = "v95_p${PART_NUM}" ]; then
@@ -168,7 +240,7 @@ jobs:
       - name: Check task (v95 ZIP)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v95_all' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v96_real_exit' }}
         run: |
           if [ "$TASK_IN" = "v95_all" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
@@ -235,7 +307,7 @@ jobs:
       - name: Check task (v94 Part 1-4)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v95_all' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v96_real_exit' }}
           PART_NUM: ${{ matrix.part }}
         run: |
           if [ "$TASK_IN" = "v94_all" ] || [ "$TASK_IN" = "v94_p${PART_NUM}" ]; then
@@ -309,7 +381,7 @@ jobs:
       - name: Check task (v94 ZIP)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v95_all' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v96_real_exit' }}
         run: |
           if [ "$TASK_IN" = "v94_all" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
