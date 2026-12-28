@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: '実行タスク (v96_real_exit / v95_all / v95_p1..p3 / v94_all / auto_scan)'
+        description: '実行タスク (v97_all / v97_p1..p2 / v96_real_exit / v95_all / auto_scan)'
         required: true
-        default: 'v96_real_exit'
+        default: 'v97_all'
       min_year:
-        description: '検証開始年 (v93〜v96用・デフォルト 2019)'
+        description: '検証開始年 (v93〜v97用・デフォルト 2019)'
         required: false
         default: '2019'
       limit:
@@ -24,7 +24,7 @@ jobs:
       - name: Check task (auto_scan)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v96_real_exit' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v97_all' }}
         run: |
           if [ "$TASK_IN" = "auto_scan" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
@@ -83,6 +83,147 @@ jobs:
             exit 1
           fi
 
+  run_v97_parts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - name: Check task (v97 Part 1-2)
+        id: check
+        env:
+          TASK_IN: ${{ github.event.inputs.task || 'v97_all' }}
+          PART_NUM: ${{ matrix.part }}
+        run: |
+          if [ "$TASK_IN" = "v97_all" ] || [ "$TASK_IN" = "v97_p${PART_NUM}" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout private repository
+        if: steps.check.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: atm-iii/atmiii-screening
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          fetch-depth: 0
+
+      - name: Setup Python
+        if: steps.check.outputs.should_run == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        if: steps.check.outputs.should_run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run v9.7 Chart Structure x RCI Audit Part ${{ matrix.part }}
+        if: steps.check.outputs.should_run == 'true'
+        env:
+          MIN_YEAR: ${{ github.event.inputs.min_year || '2019' }}
+          LIMIT_IN: ${{ github.event.inputs.limit }}
+        run: |
+          LIMIT_OPT=""
+          if [ -n "$LIMIT_IN" ]; then
+            LIMIT_OPT="--limit $LIMIT_IN"
+          fi
+          python v97_chart_structure_rci_audit.py --part ${{ matrix.part }} --min-year "$MIN_YEAR" --batch-size 100 $LIMIT_OPT
+
+      - name: Commit and Push v9.7 Part ${{ matrix.part }} JSON to private repo
+        if: steps.check.outputs.should_run == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/v97_chart_rci_part${{ matrix.part }}.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Update v9.7 chart structure x RCI audit (Part ${{ matrix.part }})"
+          PUSH_OK=false
+          for i in 1 2 3 4 5; do
+            if git pull --rebase --autostash origin main && git push origin main; then
+              PUSH_OK=true
+              break
+            fi
+            sleep $((i * 5))
+          done
+          if [ "$PUSH_OK" != "true" ]; then
+            echo "ERROR: Failed to push v9.7 Part ${{ matrix.part }} after 5 attempts"
+            exit 1
+          fi
+
+  package_v97_zip:
+    needs: [run_v97_parts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check task (v97 ZIP)
+        id: check
+        env:
+          TASK_IN: ${{ github.event.inputs.task || 'v97_all' }}
+        run: |
+          if [ "$TASK_IN" = "v97_all" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout private repository
+        if: steps.check.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: atm-iii/atmiii-screening
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          fetch-depth: 0
+
+      - name: Package v9.7 ZIP
+        if: steps.check.outputs.should_run == 'true'
+        run: |
+          python3 - << 'EOF'
+          import os, zipfile
+          files = [f"data/v97_chart_rci_part{i}.json" for i in (1, 2)]
+          existing = [f for f in files if os.path.exists(f)]
+          if existing:
+              out_z = "data/v97_chart_rci_all_parts.zip"
+              with zipfile.ZipFile(out_z, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for f in existing:
+                      zf.write(f, arcname=os.path.basename(f))
+              print(f"Created {out_z} ({os.path.getsize(out_z)/1024:.1f} KB)")
+          EOF
+
+      - name: Commit and Push v9.7 ZIP to private repo
+        if: steps.check.outputs.should_run == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/v97_chart_rci_all_parts.zip
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Update v9.7 chart structure x RCI audit ZIP"
+          PUSH_OK=false
+          for i in 1 2 3 4 5; do
+            if git pull --rebase --autostash origin main && git push origin main; then
+              PUSH_OK=true
+              break
+            fi
+            sleep $((i * 5))
+          done
+          if [ "$PUSH_OK" != "true" ]; then
+            echo "ERROR: Failed to push v9.7 ZIP after 5 attempts"
+            exit 1
+          fi
+
   run_v96_real_exit:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -90,7 +231,7 @@ jobs:
       - name: Check task (v96_real_exit)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v96_real_exit' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v97_all' }}
         run: |
           if [ "$TASK_IN" = "v96_real_exit" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
@@ -166,7 +307,7 @@ jobs:
       - name: Check task (v95 Part 1-3)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v96_real_exit' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v97_all' }}
           PART_NUM: ${{ matrix.part }}
         run: |
           if [ "$TASK_IN" = "v95_all" ] || [ "$TASK_IN" = "v95_p${PART_NUM}" ]; then
@@ -240,7 +381,7 @@ jobs:
       - name: Check task (v95 ZIP)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v96_real_exit' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v97_all' }}
         run: |
           if [ "$TASK_IN" = "v95_all" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
@@ -307,7 +448,7 @@ jobs:
       - name: Check task (v94 Part 1-4)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v96_real_exit' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v97_all' }}
           PART_NUM: ${{ matrix.part }}
         run: |
           if [ "$TASK_IN" = "v94_all" ] || [ "$TASK_IN" = "v94_p${PART_NUM}" ]; then
@@ -381,7 +522,7 @@ jobs:
       - name: Check task (v94 ZIP)
         id: check
         env:
-          TASK_IN: ${{ github.event.inputs.task || 'v96_real_exit' }}
+          TASK_IN: ${{ github.event.inputs.task || 'v97_all' }}
         run: |
           if [ "$TASK_IN" = "v94_all" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
